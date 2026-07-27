@@ -10,7 +10,7 @@
 import { spawn } from 'child_process';
 import { mkdirSync, writeFileSync, existsSync } from 'fs';
 import { resolve, dirname, extname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { createServer } from 'http';
 import { readFile } from 'fs/promises';
 
@@ -18,6 +18,14 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const PREVIEW_DIR = resolve(__dirname, 'previews');
 mkdirSync(PREVIEW_DIR, { recursive: true });
+
+// Read the build output directory from vite.config.js so this script stays in
+// sync with the actual build target (currently docs/ for GitHub Pages).
+const { default: viteConfig } = await import(
+  pathToFileURL(join(ROOT, 'vite.config.js')).href
+);
+const OUT_DIR = viteConfig?.build?.outDir || 'dist';
+const BASE_PATH = viteConfig?.base || '/';
 
 const PAT_NAMES = [
   'mandala', 'floral', 'geometric', 'zentangle', 'ocean',
@@ -71,19 +79,19 @@ try {
   process.exit(0);
 }
 
-// ── Build if dist/ is missing ──
+// ── Build if the output directory is missing ──
 
-if (!existsSync(join(ROOT, 'dist', 'index.html'))) {
+if (!existsSync(join(ROOT, OUT_DIR, 'index.html'))) {
   console.log('Building app with Vite…');
-  await exec('npx', ['vite', 'build'], ROOT);
+  await runViteBuild(ROOT);
 }
 
-// ── Serve dist/ at the base path configured in vite.config.js ──
+// ── Serve the build output at the base path configured in vite.config.js ──
 
-const server = await serveStatic(join(ROOT, 'dist'), '/Stillness/');
+const server = await serveStatic(join(ROOT, OUT_DIR), BASE_PATH);
 const port = server.address().port;
-const baseUrl = `http://localhost:${port}/Stillness/`;
-console.log(`Serving dist at ${baseUrl}`);
+const baseUrl = `http://localhost:${port}${BASE_PATH}`;
+console.log(`Serving ${OUT_DIR} at ${baseUrl}`);
 
 // ── Render each pattern ──
 
@@ -148,13 +156,25 @@ function delay(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
-function exec(cmd, args, cwd) {
+function exec(cmd, args, cwd, opts) {
   return new Promise((ok, fail) => {
-    const proc = spawn(cmd, args, { cwd, stdio: 'inherit' });
+    const proc = spawn(cmd, args, { cwd, stdio: 'inherit', ...opts });
+    proc.on('error', fail);
     proc.on('close', code =>
       code === 0 ? ok() : fail(new Error(`${cmd} exited with code ${code}`))
     );
   });
+}
+
+// Invoke Vite through the local bin with the current Node executable. Spawning
+// `npx` directly fails on Windows, where the launcher is npx.cmd and cannot be
+// resolved without a shell.
+function runViteBuild(cwd) {
+  const viteBin = join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (existsSync(viteBin)) {
+    return exec(process.execPath, [viteBin, 'build'], cwd);
+  }
+  return exec('npx', ['vite', 'build'], cwd, { shell: true });
 }
 
 function serveStatic(dir, basePath) {
@@ -166,8 +186,11 @@ function serveStatic(dir, basePath) {
       if (basePath !== '/' && urlPath.startsWith(basePath)) {
         urlPath = urlPath.slice(basePath.length) || '/';
       }
-      let fp = join(dir, urlPath);
-      if (fp.endsWith('/')) fp = join(fp, 'index.html');
+      // Resolve directory requests to index.html. This must be decided from the
+      // URL, not the filesystem path: join() emits a backslash separator on
+      // Windows, so a trailing-'/' check on the joined path never matches.
+      if (urlPath.endsWith('/')) urlPath += 'index.html';
+      const fp = join(dir, urlPath);
       try {
         const data = await readFile(fp);
         const ct = MIME[extname(fp)] || 'application/octet-stream';
