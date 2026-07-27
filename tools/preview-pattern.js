@@ -190,7 +190,7 @@ function serveStatic(dir, basePath) {
       // URL, not the filesystem path: join() emits a backslash separator on
       // Windows, so a trailing-'/' check on the joined path never matches.
       if (urlPath.endsWith('/')) urlPath += 'index.html';
-      const fp = join(dir, urlPath);
+      const fp = join(dir, urlPath.replace(/^\/+/, ''));
       try {
         const data = await readFile(fp);
         const ct = MIME[extname(fp)] || 'application/octet-stream';
